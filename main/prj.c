@@ -3,7 +3,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "led/led_task.h"
-//#include "wifi/wifi_task.h"
+#include "wifi/wifi_task.h"
 
 static const char *TAG = "main";
 
@@ -15,8 +15,8 @@ void app_main(void)
     led_task_init();
 
     // 初始化 Wi-Fi 任务
-    //wifi_task_init();
+    wifi_task_init();
 
     // 等待 Wi-Fi 连接成功后再启动其他任务
-    // 使用 xEventGroupWaitBits(wifi_event_group, WIFI_CONNECTED_BIT, false, true, portMAX_DELAY);
+    xEventGroupWaitBits(wifi_event_group, WIFI_CONNECTED_BIT, false, true, portMAX_DELAY);
 }
