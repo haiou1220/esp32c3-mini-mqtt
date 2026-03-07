@@ -5,18 +5,21 @@
 #include "esp_log.h"
 #include "led_task.h"
 
+TaskHandle_t  led_blink_TaskHandle = NULL;
 static const char *TAG = "led_task";
 static led_strip_handle_t led_strip;
 
 #define BLINK_GPIO      8
 #define BLINK_PERIOD_MS 1000
 
+static bool led_state = false;
+static bool led_switch = false;
+
 /**
  * @brief LED 闪烁任务
  */
 static void led_blink_task(void *pvParameters)
 {
-    bool led_state = false;
     while (1) {
         if (led_state) {
             led_strip_set_pixel(led_strip, 0, 16, 16, 16); // 亮白色
@@ -25,6 +28,7 @@ static void led_blink_task(void *pvParameters)
             led_strip_clear(led_strip);
         }
         led_state = !led_state;
+        led_switch = true;
         vTaskDelay(pdMS_TO_TICKS(BLINK_PERIOD_MS));
     }
 }
@@ -48,5 +52,37 @@ void led_task_init(void)
     led_strip_clear(led_strip);  // 初始灭
 
     // 创建 LED 任务
-    xTaskCreate(led_blink_task, "led_blink", 2048, NULL, 5, NULL);
+    xTaskCreate(led_blink_task, "led_blink", 2048, NULL, 5, &led_blink_TaskHandle);
+}
+
+
+/**
+ * @brief LED 闪烁任务 控制
+ */
+void led_blink_task_ctl(bool on_off)
+{
+    if(on_off)
+    {
+        led_switch = 1;
+        ESP_LOGI(TAG, "led_blink_task_ctl: %d", on_off);
+        if(NULL != led_blink_TaskHandle)
+            vTaskResume(led_blink_TaskHandle);    
+    }else{
+        led_strip_clear(led_strip);
+        led_switch = 0;
+        ESP_LOGI(TAG, "led_blink_task_ctl: %d", on_off);
+        if(NULL != led_blink_TaskHandle)
+            vTaskSuspend(led_blink_TaskHandle);
+    }
+}
+
+/**
+ * @brief 返回状态
+ * 
+ * @return true 
+ * @return false 
+ */
+bool led_blink_task_get_state(void)
+{
+    return led_switch;
 }

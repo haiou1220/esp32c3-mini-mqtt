@@ -5,6 +5,8 @@
 #include "led/led_task.h"
 #include "wifi/wifi_task.h"
 #include "http/http_task.h"
+#include "mqtt/mqtt_task.h"
+
 
 static const char *TAG = "main";
 
@@ -24,4 +26,11 @@ void app_main(void)
     // 初始化 HTTP 连通性检测任务（会等待 Wi-Fi 连接）
     http_task_init();
 
+    // 初始化 MQTT 任务（会等待互联网连通）
+    mqtt_task_init();
+
+    while (1)
+    {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }    
 }
