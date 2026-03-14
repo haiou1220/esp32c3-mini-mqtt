@@ -6,7 +6,7 @@
 #include "wifi/wifi_task.h"
 #include "http/http_task.h"
 #include "mqtt/mqtt_task.h"
-
+#include "modbus/modbus_task.h"
 
 static const char *TAG = "main";
 
@@ -28,6 +28,10 @@ void app_main(void)
 
     // 初始化 MQTT 任务（会等待互联网连通）
     mqtt_task_init();
+
+    // 初始化 Modbus 任务
+    modbus_task_init();
+
 
     while (1)
     {
