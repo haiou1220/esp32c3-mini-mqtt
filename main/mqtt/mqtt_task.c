@@ -10,6 +10,7 @@
 #include "mqtt_aiot_sign.h" //签名
 #include "led_task.h" //led控制
 #include "cJSON.h" //cjson 使用
+#include "modbus_task.h" //modbus使用
 
 // 检查是否存在 mqtt_cre.h，该文件gitignore
 #if __has_include("mqtt_cre.h")
@@ -27,6 +28,7 @@ static const char *TAG = "mqtt_task";
 //MQTT 事件回调函数，处理连接、断开、订阅、数据接收等事件
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data);
 
+static void mqtt_update_modbus_sensor_data(esp_mqtt_client_handle_t client, QueueHandle_t modbus_queue_handle);
 
 static void process_json_custom_topic_get_command_input(esp_mqtt_client_handle_t client,
     const char *data, int len);
@@ -96,6 +98,12 @@ static void mqtt_worker_task(void *pvParameters)
     while (1) {
             vTaskDelay(pdMS_TO_TICKS(10000)); // 每10秒发布一次示例数据
             if (mqtt_connected) {
+
+            if (modbus_data_queue != NULL) {
+                mqtt_update_modbus_sensor_data(mqtt_client, modbus_data_queue);
+            } else {
+                ESP_LOGW(TAG, "modbus_data_queue not ready, skip modbus data publish");
+            }
 
             // 模拟采集电流和功率数据（实际请替换为真实读取）
             double current_value = 1.23;      // 示例电流值
@@ -394,5 +402,75 @@ static void process_json_custom_topic_update_response_output(esp_mqtt_client_han
     esp_mqtt_client_publish(client, topic, json_str, 0, 1, 0);
     cJSON_free(json_str);
     cJSON_Delete(root);
+}
+
+
+
+
+/**
+ * @brief 处理 Modbus 传感器数据，并发布到 MQTT 上报 Topic
+ * 
+ * @param client 
+ * @param action 
+ * @param result 
+ */
+static void process_json_thing_model_topic_update_modbus_sensor_output(esp_mqtt_client_handle_t client, modbus_data_msg_t *msg)
+{
+    char topic[200];
+    static uint16_t msg_id = 0;
+
+    snprintf(topic, sizeof(topic), "/sys/%s/%s/thing/event/property/post", MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);
+  
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "id", msg_id);
+    cJSON_AddStringToObject(root, "version", "1.0");
+
+    cJSON *params = cJSON_CreateObject();
+    if(msg->id == DEVICE_ENERGY){
+        cJSON_AddNumberToObject(params, "current", ((int)(msg->current * 100)) / 100.0f); // 保留两位小数
+        cJSON_AddNumberToObject(params, "power", ((int)(msg->power * 100)) / 100.0f); // 保留两位小数
+        cJSON_AddNumberToObject(params, "energy", ((int)(msg->energy * 100)) / 100.0f); // 保留两位小数
+        cJSON_AddNumberToObject(params, "energy_online", msg->is_online);
+
+    }else if(msg->id == DEVICE_SHT30){
+        // 保留两位小数
+        cJSON_AddNumberToObject(params, "temp", ((int)(msg->temp_f * 100)) / 100.0f);
+        cJSON_AddNumberToObject(params, "hum", ((int)(msg->hum_f * 100)) / 100.0f);
+        cJSON_AddNumberToObject(params, "temp_online", msg->is_online);  
+    }
+    cJSON_AddItemToObject(root, "params", params);
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    esp_mqtt_client_publish(client, topic, json_str, 0, 1, 0);
+    cJSON_free(json_str);
+    cJSON_Delete(root);
+
+}
+
+
+/**
+ * @brief 从 Modbus 数据队列读取数据，并调用处理函数发布到 MQTT
+ * 
+ * @param client 
+ * @param modbus_queue_handle 
+ */
+static void mqtt_update_modbus_sensor_data(esp_mqtt_client_handle_t client, QueueHandle_t modbus_queue_handle)
+{
+    modbus_data_msg_t msg;
+    // 循环接收所有可用消息，直到队列空
+    while (xQueueReceive(modbus_queue_handle, &msg, 0) == pdTRUE) {
+        if (msg.id == DEVICE_ENERGY) {
+            ESP_LOGI(TAG, "Received Modbus data for Energy Meter: current=%.2f, power=%.2f, energy=%.2f", 
+                    msg.current, msg.power, msg.energy);
+        } else if (msg.id == DEVICE_SHT30) {
+            ESP_LOGI(TAG, "Received Modbus data for SHT30 Sensor: temp=%.2f, hum=%.2f", 
+                    msg.temp_f, msg.hum_f);
+        } else {
+            ESP_LOGI(TAG, "Received Modbus data for Unknown Device ID %d", msg.id);
+            continue; // 跳过未知设备
+        }
+        // 每次接收后立即上报最新数据
+        process_json_thing_model_topic_update_modbus_sensor_output(client, &msg);
+    }
 }
 
