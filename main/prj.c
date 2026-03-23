@@ -7,6 +7,7 @@
 #include "http/http_task.h"
 #include "mqtt/mqtt_task.h"
 #include "modbus/modbus_task.h"
+#include "ota/ota_task.h"
 
 static const char *TAG = "main";
 
@@ -30,8 +31,10 @@ void app_main(void)
     mqtt_task_init();
 
     // 初始化 Modbus 任务
-    modbus_task_init();
+    // modbus_task_init(); //测试ota,暂时禁用
 
+    // 初始化 OTA 任务
+    ota_task_init();
 
     while (1)
     {

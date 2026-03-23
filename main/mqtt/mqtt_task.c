@@ -11,6 +11,8 @@
 #include "led_task.h" //led控制
 #include "cJSON.h" //cjson 使用
 #include "modbus_task.h" //modbus使用
+#include "version.h" //版本号
+#include "ota_task.h" //OTA升级
 
 // 检查是否存在 mqtt_cre.h，该文件gitignore
 #if __has_include("mqtt_cre.h")
@@ -95,44 +97,28 @@ static void mqtt_worker_task(void *pvParameters)
     // 5. 循环中可以做定期发布消息等操作
 
     int msg_id = 0;
+    int modbus_data_queue_ready_count = 0; //查询队列是否初始化完成
+#define MODBUS_DATA_QUEUE_READY_COUNT_THRESHOLD 5 //查询次数阈值
     while (1) {
             vTaskDelay(pdMS_TO_TICKS(10000)); // 每10秒发布一次示例数据
             if (mqtt_connected) {
-
-            if (modbus_data_queue != NULL) {
-                mqtt_update_modbus_sensor_data(mqtt_client, modbus_data_queue);
-            } else {
-                ESP_LOGW(TAG, "modbus_data_queue not ready, skip modbus data publish");
-            }
-
-            // 模拟采集电流和功率数据（实际请替换为真实读取）
-            double current_value = 1.23;      // 示例电流值
-            double power_value   = 4.56;       // 示例功率值
-
-            // 构建上报的 JSON 字符串
-            char payload[256];
-            snprintf(payload, sizeof(payload),
-            "{\"id\":\"%d\",\"version\":\"1.0\",\"params\":{"
-            "\"Current\":%.2f,"
-            "\"CurrentPower\":%.2f,"
-            "\"ledSwitch\":%d"
-            "}}",++msg_id, current_value, power_value, led_blink_task_get_state());
-                     
-                // 发布到属性上报 Topic
-                char pub_topic[100];
-                snprintf(pub_topic, sizeof(pub_topic), "/sys/%s/%s/thing/event/property/post", 
-                        MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);
-                
-
-                int ret = esp_mqtt_client_publish(mqtt_client, pub_topic, payload, 0, 1, 0);
-                if (ret >= 0)
-                    ESP_LOGI(TAG, "Published property, msg_id=%d, payload=%s", msg_id, payload);
-                else 
-                    ESP_LOGE(TAG, "Publish failed, ret=%d", ret);
-
-            } else {
+                if (modbus_data_queue_ready_count < MODBUS_DATA_QUEUE_READY_COUNT_THRESHOLD)
+                {
+                    if(modbus_data_queue != NULL)
+                    {
+                        mqtt_update_modbus_sensor_data(mqtt_client, modbus_data_queue);
+                    } else {
+                        modbus_data_queue_ready_count++;
+                        ESP_LOGW(TAG, "modbus_data_queue not ready ,try count:%d, skip modbus data publish", 
+                            modbus_data_queue_ready_count);
+                    }
+                }            
+            } 
+            else { /* MQTT not connected */
                 ESP_LOGW(TAG, "MQTT not connected, skip publishing");
             }
+            
+            ESP_LOGW(TAG, "MQTT Task is alive:%d", msg_id++);
         }
 }
 
@@ -154,29 +140,67 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         case MQTT_EVENT_CONNECTED:
             ESP_LOGI(TAG, "MQTT_EVENT_CONNECTED: Successfully connected to Aliyun!");
             mqtt_connected = true;  //连接成功时设为 true
+            char topic[128], payload[256];
+
             // 连接成功后 订阅主题.
             // 订阅的Topic格式为：/sys/{productKey}/{deviceName}/thing/service/property/set
-            char sub_topic[100];
-            snprintf(sub_topic, sizeof(sub_topic), "/sys/%s/%s/thing/service/property/set", 
+            snprintf(topic, sizeof(topic), "/sys/%s/%s/thing/service/property/set", 
                      MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);
-            int msg_id = esp_mqtt_client_subscribe(client, sub_topic, 1); // QoS 1
-            ESP_LOGI(TAG, "Subscribed to %s, msg_id=%d", sub_topic, msg_id);
+            int msg_id = esp_mqtt_client_subscribe(client, topic, 1); // QoS 1
+            ESP_LOGI(TAG, "Subscribed to %s, msg_id=%d", topic, msg_id);
 
-            // 订阅自定义topic get
-            char custom_sub_topic[100];
-            snprintf(custom_sub_topic, sizeof(custom_sub_topic), "/%s/%s/user/get",
+            // 订阅自定义topic get          
+            snprintf(topic, sizeof(topic), "/%s/%s/user/get",
                     MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);
-            esp_mqtt_client_subscribe(client, custom_sub_topic, 1);
-            ESP_LOGI(TAG, "Subscribed to custom topic: %s", custom_sub_topic);
+            esp_mqtt_client_subscribe(client, topic, 1);
+            ESP_LOGI(TAG, "Subscribed to custom topic: %s", topic);
 
             // 订阅自定义topic get/response (topic云端转发)
-            snprintf(custom_sub_topic, sizeof(custom_sub_topic), "/%s/%s/user/get/response",
+            snprintf(topic, sizeof(topic), "/%s/%s/user/get/response",
                     MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);
-            esp_mqtt_client_subscribe(client, custom_sub_topic, 1);
-            ESP_LOGI(TAG, "Subscribed to custom topic: %s", custom_sub_topic);            
+            esp_mqtt_client_subscribe(client, topic, 1);
+            ESP_LOGI(TAG, "Subscribed to custom topic: %s", topic);            
+
+
+            //上报 弃用属性 abandon_current_value 和 abandon_power_value 示例数据     
+            float abandon_current_value = 0;      // 示例电流值
+            float abandon_power_value   = 0;       // 示例功率值
+            snprintf(payload, sizeof(payload),
+            "{\"id\":\"%d\",\"version\":\"1.0\",\"params\":{"
+            "\"Current\":%.2f,"
+            "\"CurrentPower\":%.2f"
+            "}}",++msg_id, abandon_current_value, abandon_power_value);          
+            snprintf(topic, sizeof(topic), "/sys/%s/%s/thing/event/property/post", 
+                    MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);            
+            int ret = esp_mqtt_client_publish(mqtt_client, topic, payload, 0, 1, 0);
+            if (ret >= 0)
+                ESP_LOGI(TAG, "Published property, msg_id=%d, topic=%s, payload=%s", msg_id, topic, payload);
+            else 
+                ESP_LOGE(TAG, "Publish failed, ret=%d", ret);
+                    
+                                    
+            /* 上报版本号 */
+            snprintf(topic, sizeof(topic), "/ota/device/inform/%s/%s", 
+                    MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);        
+            snprintf(payload, sizeof(payload),
+            "{\"id\":\"%d\",\"params\":{"
+            "\"version\":\"%s\","
+            "\"module\":\"MCU\""
+            "}}",++msg_id, get_firmware_version());
+            ret = esp_mqtt_client_publish(client, topic, payload, 0, 1, 0);
+            if (ret >= 0)
+                ESP_LOGI(TAG, "Published property, msg_id=%d, topic=%s, payload=%s", msg_id, topic, payload);
+            else 
+                ESP_LOGE(TAG, "Publish failed, ret=%d", ret);          
+
+            // 订阅OTA /ota/device/upgrade/${productKey}/${deviceName}订阅,固件升级信息下行
+            snprintf(topic, sizeof(topic), "/ota/device/upgrade/%s/%s", 
+                    MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);      
+            esp_mqtt_client_subscribe(client, topic, 1);
+            ESP_LOGI(TAG, "Subscribed to OTA topic: %s", topic);
+
 
             break;
-
         case MQTT_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "MQTT_EVENT_DISCONNECTED: Disconnected from Aliyun. Will retry...");
             mqtt_connected = false; //断开连接时设为 false
@@ -204,14 +228,14 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
 
             // 判断是否是属性设置 Topic property/set
-            char expected_topic[100];
+            char expected_topic[128];
 
             if(topic_is_matched)
                 break;
             snprintf(expected_topic, sizeof(expected_topic), "/sys/%s/%s/thing/service/property/set",
-                    MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);
-            
-            if (strncmp(event->topic, expected_topic, event->topic_len) == 0) {
+                    MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);            
+            if(strncmp(event->topic, expected_topic, event->topic_len) == 0)
+            {
                 topic_is_matched = 1;
                                 
                 //ESP_LOGI(TAG, "set topic receive is expected!");
@@ -220,7 +244,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                 cJSON *root = cJSON_Parse(event->data);
                 if (root == NULL) {
                     ESP_LOGE(TAG, "Failed to parse JSON");
-                    break; //跳出
+                    break; //跳出case
                 }
                 
                 // 获取 params 对象
@@ -238,11 +262,13 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                         new_state = (0 != led_switch->valueint);
                     } else {
                         ESP_LOGW(TAG, "LEDSwitch is neither bool nor number");
-                        break;   //跳出
+                        cJSON_Delete(root); //释放
+                        root = NULL;
+                        break;   //跳出case
                     }
 
 
-                    do                                    
+                    do  // 处理 ledSwitch 属性
                     {                       
                         ESP_LOGI(TAG, "Received ledSwitch = %d", new_state);
                         
@@ -275,22 +301,67 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
                 if(root)
                     cJSON_Delete(root); //释放
-            }
-    
+            } //strncmp topic end
 
-            // 判断是否是 自定义 /user/get Topic 并处理
+
+            // 判断是否  /user/get Topic 并处理
             if(topic_is_matched)
                 break;
             memset(expected_topic, 0, sizeof(expected_topic));
             snprintf(expected_topic, sizeof(expected_topic), "/%s/%s/user/get",
                     MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);            
-            if (strncmp(event->topic, expected_topic, event->topic_len) == 0) {
+            if (strncmp(event->topic, expected_topic, event->topic_len) == 0)
+            {
                 topic_is_matched = 1;
                 process_json_custom_topic_get_command_input(client, event->data, event->data_len);
-            }
+            } // strncmp topic end
             
-            break;
+            // 判断是否  /ota/device/upgrade 并处理
+            if(topic_is_matched)
+                break;
+            memset(expected_topic, 0, sizeof(expected_topic));
+            snprintf(expected_topic, sizeof(expected_topic), "/ota/device/upgrade/%s/%s",
+                    MQTT_CRE_PRODUCT_KEY, MQTT_CRE_DEVICE_NAME);
+            if (strncmp(event->topic, expected_topic, event->topic_len) == 0)
+            {
+                topic_is_matched = 1;
+                ESP_LOGE(TAG, "/ota/device/upgrade receive!");
 
+                //解析 JSON
+                cJSON *root = cJSON_Parse(event->data);
+                if (root == NULL) {
+                    ESP_LOGE(TAG, "OTA JSON Parsing failed");
+                    break; 
+                }
+    
+                cJSON *data = cJSON_GetObjectItem(root, "data");
+                if (data != NULL) {
+                    cJSON *url_json = cJSON_GetObjectItem(data, "url");
+                    if (url_json != NULL && cJSON_IsString(url_json)) {
+                        const char *ota_url = url_json->valuestring;
+                        ESP_LOGI(TAG, "receive OTA URL: %s", ota_url);
+                        
+                        // 保存 URL 到全局变量
+                        snprintf(g_ota_url, sizeof(g_ota_url), "%s", ota_url);   //保证目标字符串以 \0 结尾          
+                        
+                        // 触发 OTA 任务
+                        ota_trigger_upgrade_start();
+                    } else {
+                        ESP_LOGE(TAG, "JSON:url field was not found");
+                    }
+                } else {
+                    ESP_LOGE(TAG, "JSON:data field was not found");
+                }
+
+                cJSON_Delete(root);
+                 
+            } // strncmp topic end
+
+
+
+
+
+            break;
         case MQTT_EVENT_ERROR:
             ESP_LOGE(TAG, "MQTT_EVENT_ERROR");
             if (event->error_handle->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
