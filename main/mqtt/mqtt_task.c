@@ -39,47 +39,67 @@ static void process_json_custom_topic_update_response_output(
 
 static esp_mqtt_client_handle_t mqtt_client;
 static bool mqtt_connected = false;  //用于跟踪 MQTT 连接状态的变量
+
+/* 阿里云 mqtt */
+#define USE_ALI_MQTT_PUBLISH_MODBUS_DATA_MSG_DEMO 0 // 是否启用发布 Modbus 数据到 MQTT 的示例代码
+char ali_broker[128];
+int ali_port = 1883; // 阿里云 MQTT 非加密端口，使用加密请改为 8883并配置证书
+
+/* thingsboard mqtt */
+#define TB_BROKER "192.168.2.30"
+#define TB_PORT 11883 // Thingsboard MQTT 非加密端口，使用加密请改为 8883并配置证书
+#define TB_CLIENT_ID "xnn7fo32lwpzgz56ks7h"
+#define TB_USERNAME "sbu0bic9smatdufeh5st"
+#define TB_PASSWORD "p8fg43v4f5rk545vaxxd"
+#define TB_TOPIC_TELEMETRY "v1/devices/me/telemetry"
+
 /**
  * @brief MQTT 工作任务
  */
 static void mqtt_worker_task(void *pvParameters)
 {
-    // 1. 等待互联网连通事件
+    // 等待互联网连通事件
     xEventGroupWaitBits(internet_event_group, INTERNET_CONNECTED_BIT,
                         false, true, portMAX_DELAY);
     ESP_LOGI(TAG, "Internet connected, starting MQTT...");
 
-    // 2. 调用阿里云签名函数生成连接参数
+    // MQTT连接参数
     char clientId[150] = {0};
     char username[64] = {0};
     char password[65] = {0};
 
-    int ret = aiotMqttSign(MQTT_CRE_PRODUCT_KEY, 
-                           MQTT_CRE_DEVICE_NAME, 
-                           MQTT_CRE_DEVICE_SECRET,
-                           clientId, username, password);
-    if (ret != 0) {
-        ESP_LOGE(TAG, "Failed to generate MQTT parameters");
-        vTaskDelete(NULL);
-        return;
-    }
+    // //阿里云签名算法生成 MQTT 连接参数
+    // int ret = aiotMqttSign(MQTT_CRE_PRODUCT_KEY, 
+    //                        MQTT_CRE_DEVICE_NAME, 
+    //                        MQTT_CRE_DEVICE_SECRET,
+    //                        clientId, username, password);
+    // if (ret != 0) {
+    //     ESP_LOGE(TAG, "Failed to generate MQTT parameters");
+    //     vTaskDelete(NULL);
+    //     return;
+    // }
 
+    // Thingsboard MQTT 连接参数，不需要生成，已经硬编码
+    snprintf(clientId, sizeof(clientId), TB_CLIENT_ID);
+    snprintf(username, sizeof(username), TB_USERNAME);
+    snprintf(password, sizeof(password), TB_PASSWORD);
+    
+    // 配置 MQTT 客户端,生成 host
+    // snprintf(ali_broker, sizeof(ali_broker), "%s.iot-as-mqtt.%s.aliyuncs.com", 
+    //          MQTT_CRE_PRODUCT_KEY, MQTT_CRE_REGION_ID);      
+
+
+    ESP_LOGI(TAG, "broker: %s", TB_BROKER);
+    ESP_LOGI(TAG, "port: %d", TB_PORT);
     ESP_LOGI(TAG, "clientId: %s", clientId);
     ESP_LOGI(TAG, "username: %s", username);
     ESP_LOGI(TAG, "password: %s", password);   // 注意：生产环境不要打印密码
 
-    
-    // 2. 配置 MQTT 客户端,生成 host
-    char broker[128];
-    snprintf(broker, sizeof(broker), "%s.iot-as-mqtt.%s.aliyuncs.com", 
-             MQTT_CRE_PRODUCT_KEY, MQTT_CRE_REGION_ID);          
-
-
-    // 3. 配置MQTT客户端
+    // 配置MQTT客户端
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = NULL,                 // 不使用uri方式，而是分别设置hostname和port
-        .broker.address.hostname = broker,          // 阿里云MQTT接入地址
-        .broker.address.port = 1883,                 // 非加密端口，如需加密请使用8883并配置证书
+        .broker.address.hostname = TB_BROKER,          // Thingsboard MQTT接入地址
+        .broker.address.port = TB_PORT,                 // 非加密端口，如需加密请使用8883并配置证书
         .broker.address.transport = MQTT_TRANSPORT_OVER_TCP,
         .credentials.client_id = clientId,
         .credentials.username = username,
@@ -405,8 +425,46 @@ static void process_json_custom_topic_update_response_output(esp_mqtt_client_han
 }
 
 
+/**
+ * @brief 处理 Modbus 传感器数据，并发布到 MQTT 上报 Topic
+ * 
+ * @param client 
+ * @param msg 
+ * @param topic 
+ */
+static void mqtt_publish_modbus_data_msg(esp_mqtt_client_handle_t client, modbus_data_msg_t *msg, const char* topic)
+{
+    static uint16_t msg_id = 0;
+
+    if( topic == NULL || strlen(topic) == 0 ) {
+        ESP_LOGE(TAG, "Invalid topic for publishing modbus sensor data");
+        return;
+    }
+  
+    cJSON *root = cJSON_CreateObject();
+    if(msg->id == DEVICE_ENERGY){
+        cJSON_AddNumberToObject(root, "current", ((int)(msg->current * 100)) / 100.0f); // 保留两位小数
+        cJSON_AddNumberToObject(root, "power", ((int)(msg->power * 100)) / 100.0f); // 保留两位小数
+        cJSON_AddNumberToObject(root, "energy", ((int)(msg->energy * 100)) / 100.0f); // 保留两位小数
+        cJSON_AddNumberToObject(root, "energy_online", msg->is_online);
+
+    }else if(msg->id == DEVICE_SHT30){
+        // 保留两位小数
+        cJSON_AddNumberToObject(root, "temp", ((int)(msg->temp_f * 100)) / 100.0f);
+        cJSON_AddNumberToObject(root, "hum", ((int)(msg->hum_f * 100)) / 100.0f);
+        cJSON_AddNumberToObject(root, "temp_online", msg->is_online);  
+    }
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    esp_mqtt_client_publish(client, topic, json_str, 0, 1, 0);
+    cJSON_free(json_str);
+    cJSON_Delete(root);
+
+}
 
 
+
+#if USE_ALI_MQTT_PUBLISH_MODBUS_DATA_MSG_DEMO
 /**
  * @brief 处理 Modbus 传感器数据，并发布到 MQTT 上报 Topic
  * 
@@ -446,6 +504,8 @@ static void process_json_thing_model_topic_update_modbus_sensor_output(esp_mqtt_
     cJSON_Delete(root);
 
 }
+#endif /* defined USE_ALI_MQTT_PUBLISH_MODBUS_DATA_MSG_DEMO */
+
 
 
 /**
@@ -469,8 +529,8 @@ static void mqtt_update_modbus_sensor_data(esp_mqtt_client_handle_t client, Queu
             ESP_LOGI(TAG, "Received Modbus data for Unknown Device ID %d", msg.id);
             continue; // 跳过未知设备
         }
-        // 每次接收后立即上报最新数据
-        process_json_thing_model_topic_update_modbus_sensor_output(client, &msg);
+        // 每次接收后立即上报最新数据   
+        mqtt_publish_modbus_data_msg(client, &msg, TB_TOPIC_TELEMETRY);
     }
 }
 
